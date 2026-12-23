@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TerraLens Patch Satellite Map</title>
+  <title>TerraLens — Satellite &amp; Coordinate Map Studio</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -102,7 +102,7 @@
 <body>
   <div class="app">
     <header class="topbar">
-      <div class="brand">TerraLens Patch Satellite Map</div>
+      <div class="brand">TerraLens — Satellite &amp; Coordinate Map Studio</div>
       <form class="search-form" id="searchForm">
         <input class="search-input" id="searchInput" type="text" placeholder="Search coordinates (28.6139, 77.2090 or DMS) or place..." />
         <button class="btn" type="submit">Go</button>
@@ -361,11 +361,32 @@
     </div>
   </div>
 
+  <!-- PNG Preview & Save Modal -->
+  <div class="modal-backdrop" id="pngModal">
+    <div class="modal" style="width:min(640px,100%);">
+      <div class="modal-head">
+        <div style="min-width:0;">
+          <div style="font-size:13px;font-weight:600;color:#F8FAFC;">PNG Snapshot Ready</div>
+          <div class="muted mono" id="pngMeta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>
+        </div>
+        <button type="button" class="btn btn-sm" id="pngCloseBtn">Close</button>
+      </div>
+      <div class="compare-stage" style="gap:12px;">
+        <img id="pngPreviewImg" alt="Exported satellite patch" style="max-width:100%;max-height:58vh;border-radius:8px;border:1px solid #334155;" />
+        <div class="muted" style="text-align:center;">If automatic download did not start, click <strong>Save .PNG</strong> below or right-click the image and choose <strong>Save image as…</strong></div>
+      </div>
+      <div style="padding:12px 16px;background:#0B0E17;border-top:1px solid #1E293B;display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-sm" id="pngCopyBtn">Copy Image</button>
+        <a id="pngSaveLink" class="btn btn-sm btn-accent" style="display:inline-flex;align-items:center;text-decoration:none;">Save .PNG</a>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const INITIAL_CONFIG = {"title":"TerraLens Patch Satellite Map","center":[28.6139,77.209],"zoom":12,"layerState":{"baseLayer":"esri-imagery","osmOverlayEnabled":true,"osmOverlayOpacity":0.75,"nasaEnabled":false,"nasaLayer":"VIIRS_SNPP_CorrectedReflectance_TrueColor","nasaDate":"2026-04-01","nasaOpacity":0.85},"patchSettings":{"collection":"sentinel-2-l2a","maxCloudCover":25,"lookbackDays":90,"dateFilterMode":"recent","dateFrom":"2026-06-25","dateTo":"2026-12-22","patchSize":{"lengthKm":3,"breadthKm":4},"showPatches":true,"showDateLabels":true,"showFootprints":true,"defaultBandMode":"true-color","defaultOpacity":1},"pins":[]};
+    const INITIAL_CONFIG = {"title":"TerraLens — Satellite & Coordinate Map Studio","center":[37.7749,-122.4194],"zoom":12,"layerState":{"baseLayer":"esri-imagery","osmOverlayEnabled":true,"osmOverlayOpacity":0.75,"nasaEnabled":false,"nasaLayer":"VIIRS_SNPP_CorrectedReflectance_TrueColor","nasaDate":"2026-12-22","nasaOpacity":0.85},"patchSettings":{"patchSize":{"lengthKm":3,"breadthKm":4},"collection":"sentinel-2-l2a","maxCloudCover":25,"lookbackDays":90,"dateFilterMode":"recent","dateFrom":"2026-06-26","dateTo":"2026-12-23","showPatches":true,"showDateLabels":true,"showFootprints":true,"defaultBandMode":"true-color","defaultOpacity":1},"pins":[{"id":"pin-initial","label":"Target Position","lat":37.7749,"lng":-122.4194,"color":"#06B6D4","createdAt":"2026-12-23T08:42:32.541Z"}]};
     const PIN_COLORS = ['#06B6D4', '#F59E0B', '#10B981', '#F43F5E', '#A855F7'];
     const R_KM = 6371.0088;
 
@@ -682,45 +703,87 @@
       } catch { return null; }
     }
 
+    let currentPngBlob = null;
+
+    async function loadRasterForPng(url) {
+      try {
+        const res = await fetch(url, { mode: 'cors', cache: 'no-store' });
+        if (res.ok) {
+          const b = await res.blob();
+          const u = URL.createObjectURL(b);
+          try {
+            return await new Promise((resolve, reject) => {
+              const im = new Image();
+              im.onload = () => resolve(im);
+              im.onerror = () => reject(new Error('Image decode failed'));
+              im.src = u;
+            });
+          } finally {
+            URL.revokeObjectURL(u);
+          }
+        }
+      } catch {}
+      return await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.crossOrigin = 'anonymous';
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('Could not load patch image for PNG export.'));
+        const sep = url.indexOf('?') >= 0 ? '&' : '?';
+        im.src = url + sep + '_png=' + Date.now();
+      });
+    }
+
     async function downloadPng(pin) {
       if (!pin || !pin.patch) return;
       showToast('Preparing PNG for ' + pin.label + '...');
-      const img = await new Promise((res, rej) => {
-        const im = new Image(); im.crossOrigin = 'anonymous';
-        im.onload = () => res(im); im.onerror = () => rej(new Error('Image load failed'));
-        im.src = pin.patch.imageUrl;
-      });
-      const w = Math.max(320, img.naturalWidth || 768), h = Math.max(200, img.naturalHeight || 768), fh = 64;
-      const cv = document.createElement('canvas'); cv.width = w; cv.height = h + fh;
-      const ctx = cv.getContext('2d');
-      ctx.fillStyle = '#07090E'; ctx.fillRect(0, 0, cv.width, cv.height);
-      if (pin.polygon && pin.polygon.length >= 3) {
-        const norm = projectPoly(pin.polygon, pin.patch.bounds);
-        ctx.save(); ctx.beginPath();
-        norm.forEach((xy, i) => i ? ctx.lineTo(xy[0]*w, xy[1]*h) : ctx.moveTo(xy[0]*w, xy[1]*h));
-        ctx.closePath(); ctx.clip(); ctx.drawImage(img, 0, 0, w, h); ctx.restore();
-        ctx.strokeStyle = pin.color || '#06B6D4'; ctx.lineWidth = Math.max(2, Math.round(w/260));
-        ctx.beginPath(); norm.forEach((xy, i) => i ? ctx.lineTo(xy[0]*w, xy[1]*h) : ctx.moveTo(xy[0]*w, xy[1]*h)); ctx.closePath(); ctx.stroke();
-      } else { ctx.drawImage(img, 0, 0, w, h); }
-      ctx.fillStyle = '#0B0E17'; ctx.fillRect(0, h, w, fh);
-      ctx.fillStyle = '#1E293B'; ctx.fillRect(0, h, w, 1);
-      const dt = pin.patch.scene.datetime ? pin.patch.scene.datetime.slice(0,10) : 'Reference';
-      const meta = COL_META[pin.patch.scene.collection] || COL_META['sentinel-2-l2a'];
-      const right = dt + ' · ' + viewLabel(pin.patch.scene.collection, pin.patch.bandMode);
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = '#F8FAFC'; ctx.font = '600 16px sans-serif'; ctx.fillText(pin.label, 14, h + 12);
-      ctx.fillStyle = '#67E8F9'; ctx.font = '500 12px monospace';
-      ctx.fillText(right, Math.max(14, w - ctx.measureText(right).width - 14), h + 14);
-      ctx.fillStyle = '#94A3B8'; ctx.font = '400 11px monospace';
-      ctx.fillText(pin.lat.toFixed(5) + ', ' + pin.lng.toFixed(5) + ' · ' + meta.short + ' (' + meta.res + ')', 14, h + 38);
-      cv.toBlob((blob) => {
-        if (!blob) return showToast('PNG export failed');
+      try {
+        const img = await loadRasterForPng(pin.patch.imageUrl);
+        const w = Math.max(320, img.naturalWidth || 768), h = Math.max(200, img.naturalHeight || 768), fh = 64;
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h + fh;
+        const ctx = cv.getContext('2d');
+        if (!ctx) throw new Error('Canvas unavailable');
+        ctx.fillStyle = '#07090E'; ctx.fillRect(0, 0, cv.width, cv.height);
+        if (pin.polygon && pin.polygon.length >= 3) {
+          const norm = projectPoly(pin.polygon, pin.patch.bounds);
+          ctx.save(); ctx.beginPath();
+          norm.forEach((xy, i) => i ? ctx.lineTo(xy[0]*w, xy[1]*h) : ctx.moveTo(xy[0]*w, xy[1]*h));
+          ctx.closePath(); ctx.clip(); ctx.drawImage(img, 0, 0, w, h); ctx.restore();
+          ctx.strokeStyle = pin.color || '#06B6D4'; ctx.lineWidth = Math.max(2, Math.round(w/260));
+          ctx.beginPath(); norm.forEach((xy, i) => i ? ctx.lineTo(xy[0]*w, xy[1]*h) : ctx.moveTo(xy[0]*w, xy[1]*h)); ctx.closePath(); ctx.stroke();
+        } else { ctx.drawImage(img, 0, 0, w, h); }
+        ctx.fillStyle = '#0B0E17'; ctx.fillRect(0, h, w, fh);
+        ctx.fillStyle = '#1E293B'; ctx.fillRect(0, h, w, 1);
+        const dt = pin.patch.scene.datetime ? pin.patch.scene.datetime.slice(0,10) : 'Ref';
+        const meta = COL_META[pin.patch.scene.collection] || COL_META['sentinel-2-l2a'];
+        const right = dt + ' · ' + viewLabel(pin.patch.scene.collection, pin.patch.bandMode);
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = '#F8FAFC'; ctx.font = '600 16px sans-serif'; ctx.fillText(pin.label, 14, h + 12);
+        ctx.fillStyle = '#67E8F9'; ctx.font = '500 12px monospace';
+        ctx.fillText(right, Math.max(14, w - ctx.measureText(right).width - 14), h + 14);
+        ctx.fillStyle = '#94A3B8'; ctx.font = '400 11px monospace';
+        ctx.fillText(pin.lat.toFixed(5) + ', ' + pin.lng.toFixed(5) + ' · ' + meta.short + ' (' + meta.res + ')', 14, h + 38);
+
+        const blob = await new Promise((resolve, reject) => {
+          cv.toBlob((b) => b ? resolve(b) : reject(new Error('PNG encoding failed')), 'image/png');
+        });
+        const dataUrl = cv.toDataURL('image/png');
+        const fname = 'terralens-' + (pin.label.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'') || 'patch') + '-' + dt + '-' + pin.patch.bandMode + '.png';
         const u = URL.createObjectURL(blob), a = document.createElement('a');
-        a.href = u; a.download = 'terralens-' + pin.label.toLowerCase().replace(/[^a-z0-9]+/g,'-') + '-' + dt + '.png';
+        a.href = u; a.download = fname; a.style.display = 'none';
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(u), 3000);
-        showToast('Downloaded PNG!');
-      }, 'image/png');
+        setTimeout(() => URL.revokeObjectURL(u), 10000);
+
+        currentPngBlob = blob;
+        document.getElementById('pngPreviewImg').src = dataUrl;
+        document.getElementById('pngMeta').textContent = fname + ' · ' + cv.width + '×' + cv.height + 'px';
+        const link = document.getElementById('pngSaveLink');
+        link.href = dataUrl;
+        link.download = fname;
+        document.getElementById('pngModal').classList.add('open');
+        showToast('Exported ' + fname);
+      } catch (err) {
+        showToast((err && err.message) || 'PNG export failed');
+      }
     }
 
     async function fetchPinScenes(pin) {
@@ -889,7 +952,7 @@
         const hasVisible = Boolean(pin.patch && state.showPatches && pin.patch.visible);
 
         if (hasVisible) {
-          const ov = L.imageOverlay(pin.patch.imageUrl, lBounds, { opacity: pin.patch.opacity, pane: 'patchPane', interactive: false }).addTo(patchesGroup);
+          const ov = L.imageOverlay(pin.patch.imageUrl, lBounds, { opacity: pin.patch.opacity, pane: 'patchPane', interactive: false, crossOrigin: 'anonymous' }).addTo(patchesGroup);
           if (isPoly) {
             const clip = polyClipCss(pin.polygon, effBounds);
             const applyClip = () => { const el = ov.getElement(); if (el) el.style.clipPath = clip; };
@@ -912,13 +975,14 @@
           '<span class="mono" style="color:#67E8F9;">' + coordsStr + '</span><br/>' +
           '<span style="color:#94A3B8;">' + esc(dimText) + '</span>' +
           (pin.patch ? '<div style="margin-top:6px;padding:6px 8px;background:#0B0E17;border:1px solid #334155;border-radius:6px;"><strong style="color:#67E8F9;font-family:monospace;">' + esc(popDate) + '</strong>' + (popAge ? ' (' + popAge + ')' : '') + '<br/><span style="color:#94A3B8;">' + esc(pin.patch.scene.platform) + ' · ' + esc(viewLabel(pin.patch.scene.collection, pin.patch.bandMode)) + '</span></div>' : '') +
-          '<div style="margin-top:8px;display:flex;gap:6px;"><button data-pop-load="' + esc(pin.id) + '" style="padding:4px 8px;background:#06B6D4;color:#0B0E17;border:none;border-radius:4px;font-weight:600;cursor:pointer;">' + (pin.patch ? 'Refresh' : 'Load Patch') + '</button><button data-pop-copy="' + coordsStr + '" style="padding:4px 8px;background:#1E293B;color:#F1F5F9;border:1px solid #334155;border-radius:4px;cursor:pointer;">Copy</button></div>';
+          '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"><button data-pop-load="' + esc(pin.id) + '" style="padding:4px 8px;background:#06B6D4;color:#0B0E17;border:none;border-radius:4px;font-weight:600;cursor:pointer;">' + (pin.patch ? 'Refresh' : 'Load Patch') + '</button>' + (pin.patch ? '<button data-pop-png="' + esc(pin.id) + '" style="padding:4px 8px;background:#1E293B;color:#67E8F9;border:1px solid #334155;border-radius:4px;font-weight:600;cursor:pointer;">PNG</button>' : '') + '<button data-pop-copy="' + coordsStr + '" style="padding:4px 8px;background:#1E293B;color:#F1F5F9;border:1px solid #334155;border-radius:4px;cursor:pointer;">Copy</button></div>';
 
         const bindPop = (layer) => {
           layer.bindPopup(popupHtml);
           layer.on('popupopen', (e) => {
             const el = e.popup.getElement(); if (!el) return;
             const lb = el.querySelector('[data-pop-load]'); if (lb) lb.onclick = () => fetchPinScenes(pin);
+            const pb = el.querySelector('[data-pop-png]'); if (pb) pb.onclick = () => downloadPng(pin);
             const cb = el.querySelector('[data-pop-copy]'); if (cb) cb.onclick = () => copyText(coordsStr);
           });
         };
@@ -1080,6 +1144,19 @@
       setSplit(50); updateCompareImages();
     }
     document.getElementById('compareCloseBtn').onclick = () => { document.getElementById('compareModal').classList.remove('open'); state.comparePinId = null; };
+    document.getElementById('pngCloseBtn').onclick = () => { document.getElementById('pngModal').classList.remove('open'); currentPngBlob = null; };
+    document.getElementById('pngCopyBtn').onclick = async () => {
+      try {
+        if (!currentPngBlob || typeof ClipboardItem === 'undefined' || !navigator.clipboard || !navigator.clipboard.write) {
+          showToast('Right-click the image to copy or save');
+          return;
+        }
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': currentPngBlob })]);
+        showToast('Copied PNG image to clipboard');
+      } catch {
+        showToast('Right-click the image and choose Save image as…');
+      }
+    };
     document.getElementById('compareBeforeSel').onchange = updateCompareImages;
     document.getElementById('compareAfterSel').onchange = updateCompareImages;
     document.getElementById('compareBandSel').onchange = updateCompareImages;
